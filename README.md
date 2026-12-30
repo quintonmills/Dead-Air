@@ -6,11 +6,7 @@
 
 **[Play the Live Game →](https://pages.dev)**
 
-
-
-https://github.com/user-attachments/assets/d81173b6-183b-406e-a00f-d04d8f56fcb2
-
-
+<img width="300" height="472" alt="demo" src="https://github.com/user-attachments/assets/4a23c0b5-5e6c-45a1-b316-35d1b8545518" />
 
 </div>
 
