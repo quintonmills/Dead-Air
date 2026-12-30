@@ -1,0 +1,147 @@
+namespace zombie_sim
+
+// Each zombie occupies eight floats: position, velocity, vertical velocity and state.
+// The host owns the storage so it can also be used as an instanced GPU attribute.
+pub const CAPACITY: u64 = 60000
+pub const STRIDE: u64 = 8
+pub const GRID: u64 = 64
+
+fn cell(x: f32, z: f32) -> u64 {
+    let cx = std.f32.clamp((x + 128.0) * 0.25, 0.0, 63.0).to_u64()
+    let cz = std.f32.clamp((z + 128.0) * 0.25, 0.0, 63.0).to_u64()
+    cz * GRID + cx
+}
+
+@export("init")
+pub fn init(mut data: [f32], seed: u32) {
+    for i in 0..CAPACITY {
+        let p = i * STRIDE
+        let col = (i % 300).to_f32()
+        let row = (i / 300).to_f32()
+        let jitter = ((i * 73 + (i / 300) * 193 + seed.to_u64()) % 997).to_f32() / 997.0
+        let jitter_z = ((i * 311 + (i / 300) * 773 + seed.to_u64() * 3) % 991).to_f32() / 991.0
+        data[p] = (col - 149.5 + jitter - 0.5) * 0.185
+        data[p + 1] = 0.0
+        data[p + 2] = (row - 99.5 + jitter_z - 0.5) * 0.62
+        data[p + 3] = 0.0
+        data[p + 4] = 0.0
+        data[p + 5] = 0.0
+        data[p + 6] = 1.0
+        data[p + 7] = jitter
+    }
+}
+
+@export("step")
+pub fn step(mut data: [f32], mut grid: [f32], dt: f32, target_x: f32, target_z: f32, endless: u32) -> u32 {
+    for i in 0..8192 { grid[i] = 0.0 }
+    for i in 0..CAPACITY {
+        let p = i * STRIDE
+        if data[p + 6] == 1.0 {
+            let c = cell(data[p], data[p + 2])
+            grid[c] = grid[c] + 1.0
+            grid[8192 + i] = grid[4096 + c]
+            grid[4096 + c] = (i + 1).to_f32()
+        }
+    }
+    let alive: u32 = 0
+    for i in 0..CAPACITY {
+        let p = i * STRIDE
+        let state = data[p + 6]
+        if state == 1.0 {
+            alive = alive + 1
+            let x = data[p]
+            let z = data[p + 2]
+            let c = cell(x, z)
+            let left = if c % GRID > 0 { grid[c - 1] } else { grid[c] }
+            let right = if c % GRID < 63 { grid[c + 1] } else { grid[c] }
+            let back = if c >= GRID { grid[c - GRID] } else { grid[c] }
+            let front = if c < 4032 { grid[c + GRID] } else { grid[c] }
+            let dx = target_x - x
+            let dz = target_z - z
+            let inv = 1.0 / std.f32.sqrt(dx * dx + dz * dz + 8.0)
+            let vx = dx * inv * 0.42 + std.f32.clamp((left - right) * 0.004, -0.5, 0.5)
+            let vz = dz * inv * 0.42 + std.f32.clamp((back - front) * 0.004, -0.5, 0.5)
+            data[p] = std.f32.clamp(x + vx * dt, -28.0, 28.0)
+            data[p + 2] = std.f32.clamp(z + vz * dt, -63.0, 64.0)
+            data[p + 3] = vx
+            data[p + 4] = vz
+        } else if state == 2.0 {
+            data[p] = data[p] + data[p + 3] * dt
+            data[p + 2] = data[p + 2] + data[p + 4] * dt
+            data[p + 1] = data[p + 1] + data[p + 5] * dt
+            data[p + 5] = data[p + 5] - 15.0 * dt
+            if data[p + 1] <= 0.0 && data[p + 5] < 0.0 {
+                if endless != 0 {
+                    data[p] = ((i % 300).to_f32() - 149.5) * 0.18
+                    data[p + 2] = if i % 2 == 0 { 62.0 } else { -62.0 }
+                    data[p + 1] = 0.0
+                    data[p + 6] = 1.0
+                    alive = alive + 1
+                } else {
+                    data[p + 1] = -1000.0
+                    data[p + 6] = 0.0
+                }
+            }
+        }
+    }
+    alive
+}
+
+fn fire(mut data: [f32], grid: [f32], x: f32, z: f32, radius: f32, force: f32) -> u32 {
+    let hits: u32 = 0
+    // The grid describes positions before the latest movement step.
+    let min_x = std.f32.clamp((x - radius + 124.0) * 0.25, 0.0, 63.0).to_u64()
+    let max_x = std.f32.clamp((x + radius + 132.0) * 0.25, 0.0, 63.0).to_u64()
+    let min_z = std.f32.clamp((z - radius + 124.0) * 0.25, 0.0, 63.0).to_u64()
+    let max_z = std.f32.clamp((z + radius + 132.0) * 0.25, 0.0, 63.0).to_u64()
+    for cz in min_z..=max_z {
+        for cx in min_x..=max_x {
+            loop (node: u64 = grid[4096 + cz * GRID + cx].to_u64()) {
+                if node == 0 { break }
+                let i = node - 1
+                let p = i * STRIDE
+                if data[p + 6] == 1.0 {
+                    let dx = data[p] - x
+                    let dz = data[p + 2] - z
+                    let distance = dx * dx + dz * dz
+                    if distance < radius * radius {
+                        let inv = 1.0 / std.f32.sqrt(distance + 0.3)
+                        data[p + 3] = dx * inv * force
+                        data[p + 4] = dz * inv * force
+                        data[p + 5] = force * (0.65 + data[p + 7] * 0.35)
+                        data[p + 6] = 2.0
+                        hits = hits + 1
+                    }
+                }
+                continue(grid[8192 + i].to_u64())
+            }
+        }
+    }
+    hits
+}
+
+@export("fire_minigun")
+pub fn fire_minigun(mut data: [f32], grid: [f32], x: f32, z: f32, radius: f32, force: f32) -> u32 {
+    fire(mut data, grid, x, z, radius, force)
+}
+
+@export("fire_rocket")
+pub fn fire_rocket(mut data: [f32], grid: [f32], x: f32, z: f32, radius: f32) -> u32 {
+    fire(mut data, grid, x, z, radius, 13.0)
+}
+
+@export("get_total_capacity")
+pub fn get_total_capacity() -> u32 { 60000 }
+
+test "horde hits and respawns" {
+    let data = Vec.filled<f32>(CAPACITY * STRIDE, 0.0)
+    let grid = Vec.filled<f32>(8192 + CAPACITY, 0.0)
+    init(mut data, 42)
+    assert step(mut data, mut grid, 0.0, 0.0, 0.0, 0) == 60000
+    let hits = fire(mut data, grid, 0.0, 0.0, 3.0, 10.0)
+    assert hits > 0
+    assert fire(mut data, grid, 0.0, 0.0, 3.0, 10.0) == 0
+    assert step(mut data, mut grid, 0.0, 0.0, 0.0, 0) == 60000 - hits
+    step(mut data, mut grid, 2.0, 0.0, 0.0, 1)
+    assert step(mut data, mut grid, 2.0, 0.0, 0.0, 1) == 60000
+}

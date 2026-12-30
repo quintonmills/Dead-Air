@@ -1,0 +1,5 @@
+Package {
+    name: "zombie_sim"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["init", "step", "fire_minigun", "fire_rocket", "get_total_capacity"] }
+}
